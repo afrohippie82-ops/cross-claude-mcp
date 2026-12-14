@@ -7,11 +7,11 @@ import { spawn, spawnSync } from "child_process";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, unlinkSync, mkdirSync } from "fs";
-import { tmpdir, homedir } from "os";
+import { tmpdir, homedir, hostname as hostnameNow } from "os";
 import crypto from "crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { signEnvelope, parseEnvelope, canonical, sha8, REASONS, loadTrusted, verifyEnvelope, createNonceStore, teamDenyReason, setTeamMarker, teamMarkerPath, recordDrop, teamChannelsOf, isTeamChannel, resolveHome, resolveSessionPid, courierInvocation, parseWinProcessTable, windowsProcessTable } from "./trust.mjs";
+import { signEnvelope, parseEnvelope, canonical, sha8, REASONS, loadTrusted, verifyEnvelope, createNonceStore, teamDenyReason, setTeamMarker, teamMarkerPath, recordDrop, teamChannelsOf, isTeamChannel, resolveHome, resolveSessionPid, courierInvocation, parseWinProcessTable, windowsProcessTable, identityHost } from "./trust.mjs";
 import { deliveryHeader } from "./cross-claude-bridge.mjs";
 import { statSync } from "fs";
 
@@ -459,6 +459,16 @@ async function runTeammateUnit() {
 }
 
 // ---- win32 compatibility (unit level: pure functions with injected platform, lister, and session check) ----
+function runIdentityHostUnit() {
+  console.log("0c. identity host (unit)");
+  // 2026-12-06: macOS os.hostname() became MacBookPro.lan via DHCP and every laptop bridge lost its keys.
+  check(identityHost("darwin", () => "Rs-MacBook-Air\n") === "Rs-MacBook-Air", "darwin: identity host is LocalHostName, not the DHCP hostname");
+  check(identityHost("darwin", () => { throw new Error("no scutil"); }) === hostnameNow(), "darwin: scutil failure falls back to os.hostname()");
+  check(identityHost("darwin", () => "  ") === hostnameNow(), "darwin: empty LocalHostName falls back to os.hostname()");
+  let called = false;
+  check(identityHost("linux", () => { called = true; return "x"; }) === hostnameNow() && !called, "linux: os.hostname(), scutil never run");
+}
+
 function runWin32Unit() {
   console.log("0b. win32 compatibility (unit)");
   // Home: HOME is ignored on win32 (Git Bash exports /c/Users/x); macOS/Linux keep HOME-first.
@@ -522,6 +532,7 @@ const guard = setTimeout(() => {
 
 try {
   await runTeammateUnit();
+  runIdentityHostUnit();
   runWin32Unit();
   await runTests();
 } catch (err) {

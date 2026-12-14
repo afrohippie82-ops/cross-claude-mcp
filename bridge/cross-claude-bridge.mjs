@@ -10,6 +10,7 @@ import {
   courierInvocation,
   createNonceStore,
   identityFor,
+  identityHost,
   isKilled,
   loadIdentity,
   loadTrusted,
@@ -146,7 +147,7 @@ async function main() {
   // Trust identity: one per (host, Claude config dir). Null when no parent session is found.
   let identityName = null;
   try {
-    identityName = identityFor(home, sessionPid, HOST);
+    identityName = identityFor(home, sessionPid, identityHost());
   } catch {
     identityName = null;
   }

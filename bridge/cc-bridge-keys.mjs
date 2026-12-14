@@ -12,6 +12,7 @@ import {
   assertId,
   bearerSha256,
   defaultIdentity,
+  identityHost,
   ensureIdentity,
   loadIdentity,
   loadTrusted,
@@ -55,7 +56,7 @@ function parseArgs(argv) {
 }
 
 function resolveIdentity(opts) {
-  const id = opts.identity ?? defaultIdentity(process.env, os.homedir(), os.hostname());
+  const id = opts.identity ?? defaultIdentity(process.env, os.homedir(), identityHost());
   try {
     return assertId(id);
   } catch {

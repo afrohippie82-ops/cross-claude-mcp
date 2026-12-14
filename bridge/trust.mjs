@@ -54,6 +54,19 @@ export const killFile = (env, home) => path.join(configDir(env, home), "KILL");
 export const isKilled = (env, home) => fs.existsSync(killFile(env, home));
 export const trustedPath = (env, home) => path.join(configDir(env, home), "trusted_keys.json");
 
+// Host part of a trust identity. macOS os.hostname() follows DHCP (became MacBookPro.lan on
+// 2026-12-06, so every laptop bridge looked for keys under a new name, found none and exited before
+// its first audit row). LocalHostName is user-set and stable; fall back to os.hostname() elsewhere.
+export function identityHost(platform = process.platform, run = execFileSync) {
+  if (platform === "darwin") {
+    try {
+      const n = String(run("/usr/sbin/scutil", ["--get", "LocalHostName"], { encoding: "utf-8", timeout: 2000 })).trim();
+      if (n) return n;
+    } catch {}
+  }
+  return os.hostname();
+}
+
 export function defaultIdentity(env, home, hostname) {
   const dir = env.CLAUDE_CONFIG_DIR || path.join(resolveHome(home, env), ".claude");
   return `${slug(String(hostname).split(".")[0])}-${slug(path.basename(dir))}`;
