@@ -5,6 +5,8 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { spawn } from "child_process";
+import http from "http";
+import https from "https";
 import {
   audit,
   courierInvocation,
@@ -35,6 +37,46 @@ const VERSION = "0.6.0";
 const BODY_CAP = 65536;
 const DEFAULT_URL = "https://cross-claude-mcp-production.up.railway.app";
 const AUTH_HEADER = "Authorization";
+// Node 26.5 (undici 8.7) hangs a fetch() POST while a GET /api/stream response is open on the same
+// origin (reproduced on studio 2026-12-19: node 26.5 never answers; node 24 and node 22 answer in ~3 s).
+// api() uses node:https instead, under a hard timer, so a stalled request fails as "timeout" rather
+// than holding an MCP tool call forever.
+const API_TIMEOUT_MS = Number(process.env.BRIDGE_API_TIMEOUT_MS) || 15000;
+function httpRequest(url, { method = "GET", headers = {}, body = null, timeoutMs = API_TIMEOUT_MS } = {}) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(url);
+    const lib = u.protocol === "http:" ? http : https;
+    const h = { ...headers };
+    if (body != null) h["Content-Length"] = Buffer.byteLength(body);
+    let settled = false;
+    let timer = null;
+    const finish = (fn, v) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn(v);
+    };
+    const req = lib.request(u, { method, headers: h }, (res) => {
+      const chunks = [];
+      res.on("data", (c) => chunks.push(c));
+      res.on("error", (e) => finish(reject, e));
+      res.on("end", () =>
+        finish(resolve, {
+          status: res.statusCode,
+          ok: res.statusCode >= 200 && res.statusCode < 300,
+          text: Buffer.concat(chunks).toString("utf-8"),
+        })
+      );
+    });
+    req.on("error", (e) => finish(reject, e));
+    timer = setTimeout(() => {
+      finish(reject, new Error("timeout"));
+      req.destroy();
+    }, timeoutMs);
+    if (body != null) req.end(body);
+    else req.end();
+  });
+}
 const SCHEME_RE = /^\S+\s+/;
 const BACKFILL_MS = 10 * 60 * 1000;
 const WATCHDOG_MS = 45000;
@@ -265,15 +307,18 @@ async function main() {
   const api = async (p, init = {}) => {
     const h = { ...headers };
     if (init.body) h["Content-Type"] = "application/json";
-    const res = await fetch(`${BASE}${p}`, { ...init, headers: h });
+    const res = await httpRequest(`${BASE}${p}`, { method: init.method || "GET", headers: h, body: init.body ?? null });
     if (!res.ok) {
-      const body = await res.json().catch(() => null);
+      let body = null;
+      try {
+        body = JSON.parse(res.text);
+      } catch {}
       const err = new Error(`HTTP ${res.status}${body?.error ? ` ${body.error}` : ""}`);
       err.status = res.status;
       err.code = body?.error ?? null;
       throw err;
     }
-    return res.json();
+    return JSON.parse(res.text);
   };
 
   // Server-side scope (Gate 6): a scoped teammate key gets 403 for a channel outside its scope, and
