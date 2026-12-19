@@ -1,13 +1,16 @@
 // send() must never hang. Bug (2026-12-19, studio): with a GET /api/stream open on the same origin,
-// fetch() POST /api/messages never returned on Node 26.5 (undici 8.7); the MCP tool call sat for 490 s.
+// fetch() POST /api/messages never returned on Node 26.5 (undici 8.7). The edge negotiates HTTP/2 and
+// fetch multiplexes the POST behind the open stream. The fake server here speaks HTTP/2 over TLS and
+// HTTP/1.1 on one port, so it reproduces the same ALPN path.
 // Case A: send with the SSE stream open completes ("Sent #N").
 // Case B: a server that never answers the POST makes send return "Send failed: timeout" quickly.
-// Run as: node test-bridge-send.mjs   (Case A fails on Node 26.5 with fetch(); Case B fails with no timeout)
+// Run as: node test-bridge-send.mjs   (Case A hangs on Node 26.5 with fetch(); Case B hangs with no timeout)
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
-import { mkdtempSync, rmSync, mkdirSync } from "fs";
+import { mkdtempSync, rmSync, mkdirSync, readFileSync } from "fs";
 import { tmpdir } from "os";
-import { createServer } from "node:http";
+import { execFileSync } from "child_process";
+import http2 from "node:http2";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { ensureIdentity, writeTrusted } from "./trust.mjs";
@@ -54,8 +57,20 @@ async function main() {
   const me = ensureIdentity("send-box", { env: ENV, home: TEMP_HOME });
   writeTrusted({ "send-box": me.pub }, ENV, TEMP_HOME);
 
+  // Self-signed loopback cert, generated at run time (no key material in the repo).
+  const certDir = join(TEMP_HOME, "tls");
+  mkdirSync(certDir, { recursive: true });
+  const keyPath = join(certDir, "key.pem");
+  const certPath = join(certDir, "cert.pem");
+  execFileSync(
+    "openssl",
+    ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", keyPath, "-out", certPath, "-days", "1", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"],
+    { stdio: "ignore" }
+  );
+
   const port = await new Promise((resolve) => {
-    server = createServer((req, res) => {
+    server = http2.createSecureServer({ key: readFileSync(keyPath), cert: readFileSync(certPath), allowHTTP1: true });
+    server.on("request", (req, res) => {
       const url = new URL(req.url, "http://x");
       const json = (code, obj) => {
         res.writeHead(code, { "Content-Type": "application/json" });
@@ -95,7 +110,8 @@ async function main() {
     cwd: TEMP_HOME,
     stderr: "pipe",
     env: {
-      CROSS_CLAUDE_URL: `http://127.0.0.1:${port}`,
+      CROSS_CLAUDE_URL: `https://127.0.0.1:${port}`,
+      NODE_EXTRA_CA_CERTS: certPath,
       CROSS_CLAUDE_API_KEY: "dummy-test-key",
       BRIDGE_INSTANCE: "send-test-box",
       BRIDGE_IDENTITY: "send-box",
